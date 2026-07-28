@@ -1,0 +1,15 @@
+[
+  {
+    "name": "moderation shortcut checks admin permission",
+    "steps": [
+      {
+        "send": { "text": "/moderation" },
+        "expect": [{ "method": "sendMessage", "payload": { "text": "Only group admins can change moderation settings." } }]
+      },
+      {
+        "send": { "callback": "moderation:open" },
+        "expect": [{ "method": "answerCallbackQuery" }, { "method": "sendMessage", "payload": { "text": "Only group admins can change moderation settings." } }]
+      }
+    ]
+  }
+]

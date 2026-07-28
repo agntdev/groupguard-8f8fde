@@ -5,9 +5,9 @@
       {
         "expect": [
           {
-            "method": "sendMessage",
+            "method": "editMessageText",
             "payload": {
-              "text": "Display recent moderation actions"
+              "text": "Open this from the group where you moderate."
             }
           }
         ],
