@@ -5,9 +5,9 @@
       {
         "expect": [
           {
-            "method": "sendMessage",
+            "method": "editMessageText",
             "payload": {
-              "text": "Initiate verification flow for new members"
+              "text": "Verification is not set up yet. Ask an admin to check the bot storage."
             }
           }
         ],

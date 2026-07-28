@@ -7,7 +7,7 @@
           {
             "method": "sendMessage",
             "payload": {
-              "text": "Force-verify a user manually"
+              "text": "Only group admins can verify a member."
             }
           }
         ],

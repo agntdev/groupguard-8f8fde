@@ -33,7 +33,7 @@ export interface DONamespace {
   get(id: unknown): DOStub;
 }
 export interface DOStub {
-  fetch(input: string, init?: { method?: string; body?: string }): Promise<Response>;
+  fetch(input: string, init?: { method?: string; body?: string; headers?: Record<string, string> }): Promise<Response>;
 }
 export interface WorkerEnv {
   BOT_TOKEN: string;
@@ -50,6 +50,8 @@ interface Reminder {
   chatId: number | string;
   text: string;
 }
+
+interface VerificationExpiry { groupId: number; userId: number; dueAt: number; }
 
 /**
  * createDurableSessionStorage — a grammY StorageAdapter that routes each session
@@ -105,6 +107,14 @@ export async function remindAt(
   }
 }
 
+/** Persist a verification deadline in the group's Durable Object. */
+export async function verifyExpiryAt(env: WorkerEnv, groupId: number, userId: number, dueAt: number): Promise<void> {
+  const stub = env.CHAT_DO.get(env.CHAT_DO.idFromName("group:" + groupId));
+  await stub.fetch("https://do/verification-expiry", {
+    method: "POST", body: JSON.stringify({ groupId, userId, dueAt } satisfies VerificationExpiry),
+  });
+}
+
 async function tg(token: string, method: string, payload: unknown): Promise<void> {
   await fetch(`https://api.telegram.org/bot${token}/${method}`, {
     method: "POST",
@@ -154,6 +164,26 @@ export class ChatDO {
       return new Response(null, { status: 204 });
     }
 
+    if (url.pathname === "/moderation") {
+      if (request.method === "GET") {
+        const value = await this.state.storage.get<unknown>("moderation");
+        return value === undefined ? new Response(null, { status: 204 }) : Response.json(value);
+      }
+      if (request.method === "PUT") {
+        await this.state.storage.put("moderation", await request.json());
+        return new Response(null, { status: 204 });
+      }
+    }
+
+    if (url.pathname === "/verification-expiry" && request.method === "POST") {
+      const expiry = (await request.json()) as VerificationExpiry;
+      const list = (await this.state.storage.get<VerificationExpiry[]>("verification-expiries")) ?? [];
+      list.push(expiry);
+      await this.state.storage.put("verification-expiries", list);
+      await this.rearmExpiries(list);
+      return new Response(null, { status: 204 });
+    }
+
     return new Response("not found", { status: 404 });
   }
 
@@ -169,6 +199,12 @@ export class ChatDO {
     }
     await this.state.storage.put("reminders", rest);
     await this.rearm(rest);
+    const expiries = (await this.state.storage.get<VerificationExpiry[]>("verification-expiries")) ?? [];
+    const dueExpiries = expiries.filter((item) => item.dueAt <= now);
+    const pendingExpiries = expiries.filter((item) => item.dueAt > now);
+    for (const expiry of dueExpiries) await this.removeIfStillPending(expiry, now);
+    await this.state.storage.put("verification-expiries", pendingExpiries);
+    await this.rearmExpiries(pendingExpiries);
   }
 
   private async rearm(list: Reminder[]): Promise<void> {
@@ -178,5 +214,32 @@ export class ChatDO {
     if (current === null || next < current) {
       await this.state.storage.setAlarm(next);
     }
+  }
+
+  private async rearmExpiries(list: VerificationExpiry[]): Promise<void> {
+    if (list.length === 0) return;
+    const next = Math.min(...list.map((item) => item.dueAt));
+    const current = await this.state.storage.getAlarm();
+    if (current === null || next < current) await this.state.storage.setAlarm(next);
+  }
+
+  private async removeIfStillPending(expiry: VerificationExpiry, timestamp: number): Promise<void> {
+    const group = await this.state.storage.get<any>("moderation");
+    const member = group?.members?.[String(expiry.userId)];
+    if (!member || member.verification_status !== "pending") return;
+    try {
+      const status = await fetch(`https://api.telegram.org/bot${this.env.BOT_TOKEN}/getChatMember`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ chat_id: expiry.groupId, user_id: expiry.userId }),
+      });
+      const result = await status.json() as { ok?: boolean; result?: { status?: string } };
+      if (result.result?.status === "administrator" || result.result?.status === "creator") return;
+      await tg(this.env.BOT_TOKEN, "banChatMember", { chat_id: expiry.groupId, user_id: expiry.userId });
+      member.verification_status = "removed";
+      group.analytics.removals += 1;
+      group.actions = [...group.actions, { type: "verification_timeout", actor: "bot", target: expiry.userId, reason: "Verification timed out.", timestamp }].slice(-500);
+      await this.state.storage.put("moderation", group);
+      await tg(this.env.BOT_TOKEN, "sendMessage", { chat_id: expiry.groupId, text: "A member was removed because verification timed out." });
+    } catch { /* Telegram failures are retried by the next moderation event; never crash the alarm. */ }
   }
 }
